@@ -5,77 +5,52 @@ on:
 jobs:
   build:
     runs-on: windows-2022
-    timeout-minutes: 360 # Giảm xuống mức thực tế để tránh bị GitHub quét spam
+    timeout-minutes: 360
     
     steps:
-      - name: 1. Cài đặt Ngrok qua Chocolatey
-        run: |
-          choco install ngrok -y
+      - name: 1. Cài đặt Ngrok
+        run: choco install ngrok -y
 
-      - name: 2. Kết nối Tài khoản Ngrok
-        run: |
-          if ("${{ secrets.NGROK_AUTH_TOKEN }}" -eq "") {
-            Write-Error "Loi: Thieu NGROK_AUTH_TOKEN trong Repository Secrets!"
-            exit 1
-          }
-          ngrok config add-authtoken ${{ secrets.NGROK_AUTH_TOKEN }}
-
-      - name: 3. Kích hoạt RDP và Cấu hình Hệ thống (Bản sửa lỗi WMI & NLA)
+      - name: 2. Cấu hình RDP
         run: |
           $pass = "${{ secrets.RDP_PASSWORD }}"
           if ($pass -eq "") { $pass = "P@ssword1234" }
           net user runneradmin $pass
           
-          # 1. Bật RDP thông qua Registry (Cách này an toàn và không bị lỗi Invalid class)
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0
-          
-          # 2. Khởi động dịch vụ TermService
-          Set-Service -Name TermService -StartupType Automatic
-          Start-Service -Name TermService
-
-          # 3. TẮT Network Level Authentication (NLA) để Ngrok có thể xuyên qua
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "UserAuthentication" -Value 0
-          
-          # 4. Mở tường lửa cho MỌI Profile (Public/Private/Domain)
+          # Bật RDP và Tường lửa (Bật lại NLA để tránh lỗi treo Initiating)
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -name "fDenyTSConnections" -Value 0
           Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
-          netsh advfirewall firewall add rule name="Allow RDP" dir=in action=allow protocol=TCP localport=3389 profile=any
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -name "UserAuthentication" -Value 1
 
-      - name: 4 & 5. Khởi tạo Tunnel Ngrok và Lấy Thông tin Kết nối
+      - name: 3. Khởi chạy Ngrok (Chạy ngầm hoàn toàn)
         run: |
-          # Chạy ngrok ẩn (không đòi hỏi cửa sổ console)
-          Start-Process ngrok -ArgumentList "tcp 3389 --region ap --log=ngrok.log" -NoNewWindow
-          
-          Write-Host "Dang doi Ngrok khoi tao va lay dia chi tunnel..."
-          $retryCount = 0
-          $ngrokApi = $null
-          
-          # Chờ tối đa 10 lần
-          while ($null -eq $ngrokApi -and $retryCount -lt 10) {
-              try {
-                  $ngrokApi = Invoke-RestMethod http://localhost:4040/api/tunnels -ErrorAction Stop
-              } catch {
-                  Write-Host "Dang thu lai... ($($retryCount + 1)/10)"
-                  Start-Sleep -Seconds 5
-                  $retryCount++
-              }
+          if ("${{ secrets.NGROK_AUTH_TOKEN }}" -eq "") {
+            Write-Error "Loi: Thieu NGROK_AUTH_TOKEN"
+            exit 1
           }
+          ngrok config add-authtoken ${{ secrets.NGROK_AUTH_TOKEN }}
           
-          if ($null -ne $ngrokApi) {
-              $publicUrl = $ngrokApi.tunnels.public_url
-              $cleanUrl = $publicUrl.Replace("tcp://", "")
-              Write-Host "`n========================================"
-              Write-Host " KET NOI RDP CUA BAN TAI:"
-              Write-Host " Address : $cleanUrl"
-              Write-Host " Username: runneradmin"
-              Write-Host " Password: (Mật khẩu bạn đã đặt trong Secrets)"
-              Write-Host "========================================`n"
-          } else {
-              Write-Error "Khong the lay dia chi tu Ngrok API. Kiem tra log cua Ngrok:"
-              if (Test-Path ngrok.log) { Get-Content ngrok.log }
-              exit 1
-          }
+          # Dùng WindowStyle Hidden để ngrok tách khỏi console, giúp Step kết thúc ngay
+          Start-Process -FilePath "ngrok" -ArgumentList "tcp 3389 --region ap" -WindowStyle Hidden
 
-      - name: 6. Duy trì Workflow
+      - name: 4. Lấy địa chỉ IP kết nối
+        run: |
+          Write-Host "Dang doi Ngrok khoi tao..."
+          Start-Sleep -Seconds 5
+          
+          $response = Invoke-WebRequest -Uri http://localhost:4040/api/tunnels -UseBasicParsing
+          $json = $response.Content | ConvertFrom-Json
+          $url = $json.tunnels[0].public_url
+          $cleanUrl = $url.Replace("tcp://", "")
+          
+          Write-Host "`n========================================"
+          Write-Host " KET NOI RDP CUA BAN TAI:"
+          Write-Host " Address : $cleanUrl"
+          Write-Host " Username: runneradmin"
+          Write-Host " Password: (Mật khẩu bạn đã đặt trong Secrets)"
+          Write-Host "========================================`n"
+
+      - name: 5. Duy trì Workflow
         run: |
           Write-Host "Máy ảo đang hoạt động. Đừng đóng tab này."
-          while($true) { Start-Sleep -Seconds 300 }
+          while ($true) { Start-Sleep -Seconds 300 }
