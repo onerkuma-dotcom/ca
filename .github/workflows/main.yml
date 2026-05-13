@@ -8,73 +8,74 @@ jobs:
     timeout-minutes: 360 # Giảm xuống mức thực tế để tránh bị GitHub quét spam
     
     steps:
-    - name: 1. Cài đặt Ngrok qua Chocolatey
-      run: |
-        choco install ngrok -y
+      - name: 1. Cài đặt Ngrok qua Chocolatey
+        run: |
+          choco install ngrok -y
 
-    - name: 2. Kết nối Tài khoản Ngrok
-      run: |
-        if ("${{ secrets.NGROK_AUTH_TOKEN }}" -eq "") {
-          Write-Error "Loi: Thieu NGROK_AUTH_TOKEN trong Repository Secrets!"
-          exit 1
-        }
-        ngrok config add-authtoken ${{ secrets.NGROK_AUTH_TOKEN }}
-
-    - name: 3. Kích hoạt RDP và Cấu hình Hệ thống
-      run: |
-        $pass = "${{ secrets.RDP_PASSWORD }}"
-        if ($pass -eq "") { $pass = "P@ssword1234" }
-        net user runneradmin $pass
-        
-        # Ép buộc khởi động dịch vụ Remote Desktop (Sửa lỗi 0x1104)
-        Set-Service -Name TermService -StartupType Automatic
-        Start-Service -Name TermService
-
-        # Cho phép kết nối từ xa
-        Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0
-        Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "UserAuthentication" -Value 1
-        
-        # Mở Firewall
-        Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
-        netsh advfirewall firewall add rule name="Allow RDP" dir=in action=allow protocol=TCP localport=3389
-
-    - name: 4. Khởi tạo Tunnel Ngrok (Region AP)
-      run: |
-        # Chạy ngrok v3 ở chế độ nền với log để theo dõi
-        Start-Process ngrok -ArgumentList "tcp 3389 --region ap"
-
-    - name: 5. Lấy Thông tin Kết nối RDP
-      run: |
-        Write-Host "Dang doi Ngrok lay dia chi tunnel..."
-        $retryCount = 0
-        $ngrokApi = $null
-        while ($null -eq $ngrokApi -and $retryCount -lt 10) {
-            try {
-                $ngrokApi = Invoke-RestMethod http://localhost:4040/api/tunnels -ErrorAction Stop
-            } catch {
-                Write-Host "Dang thu lai... ($($retryCount + 1)/10)"
-                Start-Sleep -Seconds 10
-                $retryCount++
-            }
-        }
-        
-        if ($null -ne $ngrokApi) {
-            $publicUrl = $ngrokApi.tunnels.public_url
-            # Xóa tcp:// để người dùng dễ copy vào RDP client
-            $cleanUrl = $publicUrl.Replace("tcp://", "")
-            Write-Host "`n========================================"
-            Write-Host " KET NOI RDP CUA BAN TAI:"
-            Write-Host " Address : $cleanUrl"
-            Write-Host " Username: runneradmin"
-            Write-Host " Password: (Mật khẩu bạn đã đặt trong Secrets)"
-            Write-Host "========================================`n"
-        } else {
-            Write-Error "Khong the lấy địa chỉ từ Ngrok API."
+      - name: 2. Kết nối Tài khoản Ngrok
+        run: |
+          if ("${{ secrets.NGROK_AUTH_TOKEN }}" -eq "") {
+            Write-Error "Loi: Thieu NGROK_AUTH_TOKEN trong Repository Secrets!"
             exit 1
-        }
+          }
+          ngrok config add-authtoken ${{ secrets.NGROK_AUTH_TOKEN }}
 
-    - name: 6. Duy trì Workflow (Sửa lỗi thoát loop)
-      run: |
-        Write-Host "Máy ảo đang hoạt động. Đừng đóng tab này."
-        # Sử dụng vòng lặp PowerShell trực tiếp thay vì file .bat để ổn định hơn
-        while($true) { Start-Sleep -Seconds 300 }
+      - name: 3. Kích hoạt RDP và Cấu hình Hệ thống
+        run: |
+          $pass = "${{ secrets.RDP_PASSWORD }}"
+          if ($pass -eq "") { $pass = "P@ssword1234" }
+          net user runneradmin $pass
+          
+          # Ép buộc khởi động dịch vụ Remote Desktop (Sửa lỗi 0x1104)
+          Set-Service -Name TermService -StartupType Automatic
+          Start-Service -Name TermService
+
+          # Cho phép kết nối từ xa
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "UserAuthentication" -Value 1
+          
+          # Mở Firewall
+          Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
+          netsh advfirewall firewall add rule name="Allow RDP" dir=in action=allow protocol=TCP localport=3389
+
+      - name: 4 & 5. Khởi tạo Tunnel Ngrok và Lấy Thông tin Kết nối
+        run: |
+          # Chạy ngrok ẩn (không đòi hỏi cửa sổ console) và đẩy log ra file để tránh kẹt
+          Start-Process ngrok -ArgumentList "tcp 3389 --region ap --log=ngrok.log" -NoNewWindow
+          
+          Write-Host "Dang doi Ngrok khoi tao va lay dia chi tunnel..."
+          $retryCount = 0
+          $ngrokApi = $null
+          
+          # Chờ tối đa 10 lần (khoảng 50 giây) để Ngrok lên mạng
+          while ($null -eq $ngrokApi -and $retryCount -lt 10) {
+              try {
+                  $ngrokApi = Invoke-RestMethod http://localhost:4040/api/tunnels -ErrorAction Stop
+              } catch {
+                  Write-Host "Dang thu lai... ($($retryCount + 1)/10)"
+                  Start-Sleep -Seconds 5
+                  $retryCount++
+              }
+          }
+          
+          if ($null -ne $ngrokApi) {
+              $publicUrl = $ngrokApi.tunnels.public_url
+              # Xóa tcp:// để người dùng dễ copy vào RDP client
+              $cleanUrl = $publicUrl.Replace("tcp://", "")
+              Write-Host "`n========================================"
+              Write-Host " KET NOI RDP CUA BAN TAI:"
+              Write-Host " Address : $cleanUrl"
+              Write-Host " Username: runneradmin"
+              Write-Host " Password: (Mật khẩu bạn đã đặt trong Secrets)"
+              Write-Host "========================================`n"
+          } else {
+              Write-Error "Khong the lay dia chi tu Ngrok API. Kiem tra log cua Ngrok:"
+              if (Test-Path ngrok.log) { Get-Content ngrok.log }
+              exit 1
+          }
+
+      - name: 6. Duy trì Workflow
+        run: |
+          Write-Host "Máy ảo đang hoạt động. Đừng đóng tab này."
+          # Sử dụng vòng lặp PowerShell trực tiếp thay vì file .bat để ổn định hơn
+          while($true) { Start-Sleep -Seconds 300 }
