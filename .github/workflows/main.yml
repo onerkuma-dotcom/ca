@@ -20,25 +20,21 @@ jobs:
           }
           ngrok config add-authtoken ${{ secrets.NGROK_AUTH_TOKEN }}
 
-      - name: 3. Kích hoạt RDP và Cấu hình Hệ thống (Bản sửa lỗi NLA & Firewall)
+      - name: 3. Kích hoạt RDP và Cấu hình Hệ thống (Bản sửa lỗi WMI & NLA)
         run: |
           $pass = "${{ secrets.RDP_PASSWORD }}"
           if ($pass -eq "") { $pass = "P@ssword1234" }
           net user runneradmin $pass
           
-          # Đảm bảo user có quyền quản trị trị triệt để
-          net localgroup administrators runneradmin /add
-          
-          # 1. Ép bật RDP qua WMI (Ghi đè chính sách ẩn của máy ảo)
-          Set-WmiInstance -Path "Win32_TerminalServiceSetting.ServerName='$env:COMPUTERNAME'" -Argument @{AllowTSConnections=1}
+          # 1. Bật RDP thông qua Registry (Cách này an toàn và không bị lỗi Invalid class)
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0
           
           # 2. Khởi động dịch vụ TermService
           Set-Service -Name TermService -StartupType Automatic
           Start-Service -Name TermService
 
-          # 3. TẮT Network Level Authentication (NLA) - Đây là lỗi chính khi qua Ngrok
+          # 3. TẮT Network Level Authentication (NLA) để Ngrok có thể xuyên qua
           Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "UserAuthentication" -Value 0
-          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0
           
           # 4. Mở tường lửa cho MỌI Profile (Public/Private/Domain)
           Enable-NetFirewallRule -DisplayGroup "Remote Desktop"
